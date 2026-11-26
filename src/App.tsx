@@ -14,16 +14,17 @@ import { Dashboard } from './components/Dashboard';
 import { GroupView } from './components/GroupView';
 import {
   apiAddExpense,
+  apiAddMemberByUsername,
   apiCreateGroup,
   apiDeleteExpense,
   apiGetAllData,
+  apiJoinGroup,
   apiSettleUp,
   isDemoMode,
   type AddExpenseRequest,
 } from './lib/api';
 import type { SimplifiedDebt } from './lib/finance';
 import {
-  NON_GROUP_ID,
   UserSchema,
   type AppData,
   type CreateGroupInput,
@@ -33,6 +34,7 @@ import {
 } from './types/schemas';
 
 const SESSION_STORAGE_KEY = 'splitclone_session_user';
+const PENDING_JOIN_KEY = 'splitclone_pending_join_group';
 
 /**
  * Loads the persisted user session from `localStorage`, validating its shape with Zod.
@@ -51,13 +53,52 @@ function loadSavedSession(): User | null {
 }
 
 /**
- * Root SplitClone PWA component managing session persistence, Google Sheets sync,
- * optimistic UI mutations with rollback, offline detection, and mobile-first navigation.
+ * Extracts a `?join=<GroupID>` invite parameter from the URL or `sessionStorage`.
+ *
+ * @returns Pending GroupID to join, or null.
+ */
+function readPendingJoinGroupId(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = params.get('join')?.trim();
+    if (fromUrl) {
+      sessionStorage.setItem(PENDING_JOIN_KEY, fromUrl);
+      return fromUrl;
+    }
+    return sessionStorage.getItem(PENDING_JOIN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Clears the pending invite GroupID from both `sessionStorage` and the browser URL.
+ */
+function clearPendingJoinGroupId(): void {
+  try {
+    sessionStorage.removeItem(PENDING_JOIN_KEY);
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('join')) {
+      url.searchParams.delete('join');
+      window.history.replaceState({}, '', url.toString());
+    }
+  } catch {
+    // ignore history errors
+  }
+}
+
+/**
+ * Root SplitClone PWA component managing session persistence, invite-link auto-join,
+ * Google Sheets sync, optimistic UI mutations with rollback, offline detection,
+ * and mobile-first navigation.
  *
  * @returns Rendered application.
  */
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(() => loadSavedSession());
+  const [pendingJoinGroupId, setPendingJoinGroupId] = useState<string | null>(() =>
+    readPendingJoinGroupId()
+  );
   const [data, setData] = useState<AppData>({
     users: [],
     groups: [],
@@ -122,11 +163,39 @@ export default function App() {
     [showToast]
   );
 
+  // Sync data & auto-join any pending invite link once authenticated.
   useEffect(() => {
-    if (currentUser) {
-      void syncData(true);
-    }
-  }, [currentUser, syncData]);
+    if (!currentUser) return;
+
+    const init = async () => {
+      if (pendingJoinGroupId) {
+        setLoadingInitial(true);
+        try {
+          const joined = await apiJoinGroup(pendingJoinGroupId, currentUser.UserID);
+          clearPendingJoinGroupId();
+          setPendingJoinGroupId(null);
+          const snapshot = await apiGetAllData();
+          setData(snapshot);
+          setSelectedGroupId(joined.GroupID);
+          showToast('success', `Joined "${joined.GroupName}"!`);
+        } catch (err) {
+          clearPendingJoinGroupId();
+          setPendingJoinGroupId(null);
+          showToast(
+            'error',
+            err instanceof Error ? err.message : 'Could not join group from invite link.'
+          );
+          await syncData(true);
+        } finally {
+          setLoadingInitial(false);
+        }
+      } else {
+        await syncData(true);
+      }
+    };
+
+    void init();
+  }, [currentUser, pendingJoinGroupId, syncData, showToast]);
 
   const handleAuthenticated = (user: User) => {
     localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(user));
@@ -202,7 +271,8 @@ export default function App() {
    * Optimistically records a settlement payment between two users.
    */
   const handleSettleUp = async (debt: SimplifiedDebt) => {
-    const targetGroupId = selectedGroupId ?? NON_GROUP_ID;
+    if (!selectedGroupId) return;
+    const targetGroupId = selectedGroupId;
     const tempId = `temp_stl_${Date.now()}`;
     const optimisticSettlement: Settlement = {
       SettlementID: tempId,
@@ -239,22 +309,43 @@ export default function App() {
   };
 
   /**
-   * Creates a new group and updates local state.
+   * Creates a new group, updates local state, and opens it immediately so the user
+   * can copy the invite link right away.
    */
   const handleCreateGroup = async (input: CreateGroupInput) => {
     const saved = await apiCreateGroup(input);
     setData((prev) => ({ ...prev, groups: [...prev.groups, saved] }));
-    showToast('success', `Group "${saved.GroupName}" created!`);
+    setSelectedGroupId(saved.GroupID);
+    showToast('success', `Group "${saved.GroupName}" created! Tap "Copy Invite Link" to invite friends.`);
+  };
+
+  /**
+   * Adds a friend to an existing group by exact username.
+   */
+  const handleAddMemberByUsername = async (groupId: string, username: string) => {
+    const updatedGroup = await apiAddMemberByUsername(groupId, username);
+    setData((prev) => ({
+      ...prev,
+      groups: prev.groups.map((g) => (g.GroupID === updatedGroup.GroupID ? updatedGroup : g)),
+    }));
+    showToast('success', `Added @${username} to ${updatedGroup.GroupName}!`);
   };
 
   if (!currentUser) {
-    return <AuthScreen onAuthenticated={handleAuthenticated} />;
+    return (
+      <AuthScreen
+        onAuthenticated={handleAuthenticated}
+        pendingJoinGroupId={pendingJoinGroupId}
+      />
+    );
   }
 
-  const activeGroup =
-    selectedGroupId && selectedGroupId !== NON_GROUP_ID
-      ? data.groups.find((g) => g.GroupID === selectedGroupId)
-      : undefined;
+  const myGroups = data.groups.filter(
+    (g) => g.MemberUserIDs.includes(currentUser.UserID) || g.CreatedBy === currentUser.UserID
+  );
+  const activeGroup = selectedGroupId
+    ? data.groups.find((g) => g.GroupID === selectedGroupId)
+    : undefined;
 
   return (
     <div className="min-h-dvh bg-slate-50 text-slate-900">
@@ -344,6 +435,7 @@ export default function App() {
             }}
             onDeleteExpense={handleDeleteExpense}
             onSettleUp={handleSettleUp}
+            onAddMemberByUsername={handleAddMemberByUsername}
           />
         ) : (
           <Dashboard
@@ -364,20 +456,22 @@ export default function App() {
         )}
       </main>
 
-      {/* Floating Add Expense FAB */}
-      <div className="fixed bottom-5 right-5 z-30">
-        <button
-          type="button"
-          onClick={() => {
-            setAddExpenseGroupId(selectedGroupId ?? NON_GROUP_ID);
-            setShowAddExpense(true);
-          }}
-          className="flex items-center gap-2 rounded-full bg-teal-700 px-5 py-3.5 text-sm font-bold text-white shadow-xl shadow-teal-900/25 transition hover:bg-teal-800 active:scale-95"
-        >
-          <Plus className="h-5 w-5" />
-          Add Expense
-        </button>
-      </div>
+      {/* Floating Add Expense FAB (shown when user has at least one group) */}
+      {myGroups.length > 0 && (
+        <div className="fixed bottom-5 right-5 z-30">
+          <button
+            type="button"
+            onClick={() => {
+              setAddExpenseGroupId(selectedGroupId ?? myGroups[0]?.GroupID);
+              setShowAddExpense(true);
+            }}
+            className="flex items-center gap-2 rounded-full bg-teal-700 px-5 py-3.5 text-sm font-bold text-white shadow-xl shadow-teal-900/25 transition hover:bg-teal-800 active:scale-95"
+          >
+            <Plus className="h-5 w-5" />
+            Add Expense
+          </button>
+        </div>
+      )}
 
       {/* Modals */}
       {showAddExpense && (

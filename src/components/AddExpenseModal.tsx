@@ -17,12 +17,11 @@ import {
   toMinorUnits,
 } from '../lib/finance';
 import { compressReceiptImage } from '../lib/imageCompression';
-import {
-  NON_GROUP_ID,
-  type Group,
-  type ReceiptPayload,
-  type SplitType,
-  type User,
+import type {
+  Group,
+  ReceiptPayload,
+  SplitType,
+  User,
 } from '../types/schemas';
 
 interface AddExpenseModalProps {
@@ -59,20 +58,27 @@ export function AddExpenseModal({
   onClose,
   onSubmit,
 }: AddExpenseModalProps) {
-  const [groupId, setGroupId] = useState(initialGroupId || NON_GROUP_ID);
+  const myGroups = useMemo(
+    () =>
+      groups.filter(
+        (g) => g.MemberUserIDs.includes(currentUser.UserID) || g.CreatedBy === currentUser.UserID
+      ),
+    [groups, currentUser.UserID]
+  );
+
+  const [groupId, setGroupId] = useState(
+    () => initialGroupId || myGroups[0]?.GroupID || ''
+  );
   const [description, setDescription] = useState('');
   const [totalAmountInput, setTotalAmountInput] = useState('');
   const [paidByUserId, setPaidByUserId] = useState(currentUser.UserID);
   const [splitType, setSplitType] = useState<SplitType>('EQUAL');
 
   const availableMembers = useMemo(() => {
-    if (groupId === NON_GROUP_ID) {
-      return users;
-    }
-    const grp = groups.find((g) => g.GroupID === groupId);
-    if (!grp) return users;
+    const grp = myGroups.find((g) => g.GroupID === groupId);
+    if (!grp) return [currentUser];
     return users.filter((u) => grp.MemberUserIDs.includes(u.UserID));
-  }, [groupId, groups, users]);
+  }, [groupId, myGroups, users, currentUser]);
 
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>(() =>
     availableMembers.map((u) => u.UserID)
@@ -91,12 +97,9 @@ export function AddExpenseModal({
    */
   const handleGroupChange = (nextGroupId: string) => {
     setGroupId(nextGroupId);
-    const nextMembers =
-      nextGroupId === NON_GROUP_ID
-        ? users
-        : users.filter((u) =>
-            groups.find((g) => g.GroupID === nextGroupId)?.MemberUserIDs.includes(u.UserID)
-          );
+    const nextMembers = users.filter((u) =>
+      myGroups.find((g) => g.GroupID === nextGroupId)?.MemberUserIDs.includes(u.UserID)
+    );
     setSelectedUserIds(nextMembers.map((u) => u.UserID));
     if (!nextMembers.some((u) => u.UserID === paidByUserId)) {
       setPaidByUserId(currentUser.UserID);
@@ -220,8 +223,7 @@ export function AddExpenseModal({
                 onChange={(e) => handleGroupChange(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-medium text-slate-900 outline-none focus:border-teal-600 focus:bg-white"
               >
-                <option value={NON_GROUP_ID}>All Friends / Non-Group</option>
-                {groups.map((g) => (
+                {myGroups.map((g) => (
                   <option key={g.GroupID} value={g.GroupID}>
                     {g.GroupName}
                   </option>

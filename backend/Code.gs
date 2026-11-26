@@ -128,6 +128,12 @@ function doPost(e) {
       case 'createGroup':
         result = handleCreateGroup_(payload);
         break;
+      case 'joinGroup':
+        result = handleJoinGroup_(payload);
+        break;
+      case 'addMemberByUsername':
+        result = handleAddMemberByUsername_(payload);
+        break;
       case 'addExpense':
         result = handleAddExpense_(payload);
         break;
@@ -191,14 +197,14 @@ function ensureDatabaseInitialized_() {
  */
 function handleRegister_(payload) {
   var displayName = sanitizeString_(payload.displayName, 60);
-  var username = sanitizeString_(payload.username, 32).toLowerCase();
+  var username = sanitizeString_(payload.username, 64).toLowerCase();
   var password = String(payload.password || '');
 
   if (displayName.length < 2) {
     throw new Error('Display name must be at least 2 characters.');
   }
-  if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
-    throw new Error('Username must be 3-32 characters (letters, numbers, ., _, -).');
+  if (!/^[a-z0-9._@-]{3,64}$/.test(username)) {
+    throw new Error('Username must be 3-64 characters (letters, numbers, ., _, -, @).');
   }
   if (password.length < 6) {
     throw new Error('Password must be at least 6 characters.');
@@ -384,6 +390,106 @@ function handleCreateGroup_(payload) {
       CreatedAt: createdAt
     }
   };
+}
+
+/**
+ * Adds a user to an existing group via an invite link (`joinGroup`).
+ *
+ * @param {Object} payload - `{ groupId, userId }`.
+ * @returns {{ group: Object }} Updated group record.
+ * @throws {Error} When group or user ID is missing or group does not exist.
+ */
+function handleJoinGroup_(payload) {
+  var groupId = sanitizeString_(payload.groupId, 64);
+  var userId = sanitizeString_(payload.userId, 64);
+
+  if (!groupId || !userId) {
+    throw new Error('GroupID and UserID are required to join a group.');
+  }
+
+  return addUserIdToGroup_(groupId, userId);
+}
+
+/**
+ * Adds a registered friend to an existing group by their exact username.
+ *
+ * @param {Object} payload - `{ groupId, username }`.
+ * @returns {{ group: Object }} Updated group record.
+ * @throws {Error} When username is not found or group does not exist.
+ */
+function handleAddMemberByUsername_(payload) {
+  var groupId = sanitizeString_(payload.groupId, 64);
+  var username = sanitizeString_(payload.username, 64).toLowerCase().replace(/^@/, '');
+
+  if (!groupId || !username) {
+    throw new Error('GroupID and username are required.');
+  }
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var userRows = readSheetObjects_(ss.getSheetByName('Users'));
+  var foundUserId = '';
+
+  for (var i = 0; i < userRows.length; i++) {
+    if (String(userRows[i].Username).toLowerCase() === username) {
+      foundUserId = String(userRows[i].UserID);
+      break;
+    }
+  }
+
+  if (!foundUserId) {
+    throw new Error('No user found with username "' + username + '". Ask them to sign up or send them the invite link.');
+  }
+
+  return addUserIdToGroup_(groupId, foundUserId);
+}
+
+/**
+ * Helper that appends a `UserID` to a group's `MemberUserIDs` JSON array if not already present.
+ *
+ * @param {string} groupId - Target GroupID.
+ * @param {string} userId - UserID to add.
+ * @returns {{ group: Object }} Updated group record.
+ * @throws {Error} When the group is not found.
+ */
+function addUserIdToGroup_(groupId, userId) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName('Groups');
+  var data = sheet.getDataRange().getValues();
+  if (data.length < 2) {
+    throw new Error('Group not found.');
+  }
+
+  var headers = data[0];
+  var idCol = headers.indexOf('GroupID');
+  var nameCol = headers.indexOf('GroupName');
+  var membersCol = headers.indexOf('MemberUserIDs');
+  var createdByCol = headers.indexOf('CreatedBy');
+  var createdAtCol = headers.indexOf('CreatedAt');
+
+  for (var r = 1; r < data.length; r++) {
+    if (String(data[r][idCol]) === groupId) {
+      var members = safeJsonParse_(data[r][membersCol], []);
+      if (!Array.isArray(members)) {
+        members = [];
+      }
+      if (members.indexOf(userId) === -1) {
+        members.push(userId);
+        sheet.getRange(r + 1, membersCol + 1).setValue(JSON.stringify(members));
+        SpreadsheetApp.flush();
+      }
+      return {
+        group: {
+          GroupID: String(data[r][idCol]),
+          GroupName: String(data[r][nameCol]),
+          MemberUserIDs: members,
+          CreatedBy: String(data[r][createdByCol]),
+          CreatedAt: String(data[r][createdAtCol])
+        }
+      };
+    }
+  }
+
+  throw new Error('Group not found: ' + groupId);
 }
 
 /**

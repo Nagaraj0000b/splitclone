@@ -1,11 +1,11 @@
 import { useState, type FormEvent } from 'react';
-import { Check, Loader2, Users, X } from 'lucide-react';
+import { Loader2, Plus, Users, X } from 'lucide-react';
 import { CreateGroupInputSchema, type CreateGroupInput, type User } from '../types/schemas';
 
 interface CreateGroupModalProps {
   /** Currently authenticated user (always included in the new group). */
   currentUser: User;
-  /** All registered users available to add as members. */
+  /** All registered users (used strictly for exact-username lookup, never publicly listed). */
   users: User[];
   /** Closes the modal. */
   onClose: () => void;
@@ -14,9 +14,12 @@ interface CreateGroupModalProps {
 }
 
 /**
- * Modal for creating a new expense-splitting group and selecting registered friends.
+ * Privacy-first modal for creating a new group.
+ * Does NOT expose a public list of unrelated users; instead, lets the creator
+ * optionally add known friends by exact `@username` now, or share a group invite
+ * link immediately after creating the group.
  *
- * @param props - Current user, directory of friends, and callbacks.
+ * @param props - Current user, directory for exact username matching, and callbacks.
  * @returns Rendered Create Group modal.
  */
 export function CreateGroupModal({
@@ -26,24 +29,49 @@ export function CreateGroupModal({
   onSubmit,
 }: CreateGroupModalProps) {
   const [groupName, setGroupName] = useState('');
-  const [selectedIds, setSelectedIds] = useState<string[]>([currentUser.UserID]);
+  const [usernameInput, setUsernameInput] = useState('');
+  const [addedFriends, setAddedFriends] = useState<User[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const toggleMember = (uid: string) => {
-    if (uid === currentUser.UserID) return; // Creator is always a member
-    setSelectedIds((prev) =>
-      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]
-    );
+  /**
+   * Resolves a friend by exact username without displaying unrelated users.
+   */
+  const handleAddByUsername = () => {
+    setError(null);
+    const clean = usernameInput.trim().toLowerCase().replace(/^@/, '');
+    if (!clean) return;
+
+    if (clean === currentUser.Username.toLowerCase()) {
+      setError('You are already included in this group.');
+      return;
+    }
+
+    const match = users.find((u) => u.Username.toLowerCase() === clean);
+    if (!match) {
+      setError(
+        `No account found for "@${clean}". You can create the group now and send them the invite link!`
+      );
+      return;
+    }
+
+    if (addedFriends.some((f) => f.UserID === match.UserID)) {
+      setUsernameInput('');
+      return;
+    }
+
+    setAddedFriends((prev) => [...prev, match]);
+    setUsernameInput('');
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
 
+    const memberUserIds = [currentUser.UserID, ...addedFriends.map((f) => f.UserID)];
     const parsed = CreateGroupInputSchema.safeParse({
       groupName,
-      memberUserIds: selectedIds,
+      memberUserIds,
       createdBy: currentUser.UserID,
     });
     if (!parsed.success) {
@@ -97,41 +125,62 @@ export function CreateGroupModal({
             />
           </div>
 
-          <div>
-            <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">
-              Select Members ({selectedIds.length})
+          {/* Optional Add Friend by Username */}
+          <div className="space-y-2">
+            <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-500">
+              Add Friends by Username (Optional)
             </label>
-            <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-2xl border border-slate-200">
-              {users.map((u) => {
-                const isMe = u.UserID === currentUser.UserID;
-                const isSelected = selectedIds.includes(u.UserID);
+            <div className="flex gap-2">
+              <input
+                type="text"
+                autoCapitalize="none"
+                autoCorrect="off"
+                placeholder="Enter exact @username"
+                value={usernameInput}
+                onChange={(e) => setUsernameInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddByUsername();
+                  }
+                }}
+                className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-teal-600 focus:bg-white"
+              />
+              <button
+                type="button"
+                onClick={handleAddByUsername}
+                className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Or just create the group and share the <strong>Invite Link</strong> with friends!
+            </p>
 
-                return (
+            {/* Added Members Chips */}
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              <span className="inline-flex items-center rounded-full bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800">
+                {currentUser.DisplayName} (You)
+              </span>
+              {addedFriends.map((f) => (
+                <span
+                  key={f.UserID}
+                  className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700"
+                >
+                  {f.DisplayName}
                   <button
-                    key={u.UserID}
                     type="button"
-                    disabled={isMe}
-                    onClick={() => toggleMember(u.UserID)}
-                    className="w-full flex items-center justify-between px-3.5 py-2.5 text-left hover:bg-slate-50 disabled:opacity-80"
+                    onClick={() =>
+                      setAddedFriends((prev) => prev.filter((item) => item.UserID !== f.UserID))
+                    }
+                    className="rounded-full p-0.5 hover:bg-slate-200"
                   >
-                    <div>
-                      <p className="text-sm font-medium text-slate-900">
-                        {u.DisplayName} {isMe && <span className="text-xs text-teal-700">(You)</span>}
-                      </p>
-                      <p className="text-xs text-slate-400">@{u.Username}</p>
-                    </div>
-                    <span
-                      className={`flex h-5 w-5 items-center justify-center rounded-md border ${
-                        isSelected
-                          ? 'border-teal-600 bg-teal-600 text-white'
-                          : 'border-slate-300 bg-white'
-                      }`}
-                    >
-                      {isSelected && <Check className="h-3.5 w-3.5" />}
-                    </span>
+                    <X className="h-3 w-3" />
                   </button>
-                );
-              })}
+                </span>
+              ))}
             </div>
           </div>
 
@@ -152,7 +201,7 @@ export function CreateGroupModal({
                 Creating...
               </>
             ) : (
-              'Create Group'
+              'Create Group & Get Invite Link'
             )}
           </button>
         </form>

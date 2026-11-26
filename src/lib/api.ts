@@ -229,6 +229,47 @@ export async function apiCreateGroup(input: CreateGroupInput): Promise<Group> {
 }
 
 /**
+ * Joins an existing group via an invite link (`?join=<GroupID>`).
+ *
+ * @param groupId - Target GroupID from the invite link.
+ * @param userId - Authenticated UserID joining the group.
+ * @returns Updated `Group` record.
+ */
+export async function apiJoinGroup(groupId: string, userId: string): Promise<Group> {
+  if (isDemoMode()) {
+    return demoAddMemberToGroup(groupId, userId);
+  }
+  const data = await postToAppsScript(
+    'joinGroup',
+    { groupId, userId },
+    z.object({ group: GroupSchema })
+  );
+  return data.group;
+}
+
+/**
+ * Adds a registered friend to an existing group by their exact username.
+ *
+ * @param groupId - Target GroupID.
+ * @param username - Exact username of the friend to add.
+ * @returns Updated `Group` record.
+ */
+export async function apiAddMemberByUsername(
+  groupId: string,
+  username: string
+): Promise<Group> {
+  if (isDemoMode()) {
+    return demoAddMemberByUsername(groupId, username);
+  }
+  const data = await postToAppsScript(
+    'addMemberByUsername',
+    { groupId, username },
+    z.object({ group: GroupSchema })
+  );
+  return data.group;
+}
+
+/**
  * Persists a validated expense (and optional compressed receipt image).
  *
  * @param input - Expense details and exact split map.
@@ -389,6 +430,29 @@ function demoCreateGroup(input: CreateGroupInput): Group {
   db.groups.push(group);
   saveDemoDb(db);
   return group;
+}
+
+function demoAddMemberToGroup(groupId: string, userId: string): Group {
+  const db = loadDemoDb();
+  const group = db.groups.find((g) => g.GroupID === groupId);
+  if (!group) {
+    throw new Error('Invite link invalid: group not found.');
+  }
+  if (!group.MemberUserIDs.includes(userId)) {
+    group.MemberUserIDs.push(userId);
+    saveDemoDb(db);
+  }
+  return group;
+}
+
+function demoAddMemberByUsername(groupId: string, username: string): Group {
+  const db = loadDemoDb();
+  const clean = username.trim().toLowerCase().replace(/^@/, '');
+  const user = db.users.find((u) => u.Username.toLowerCase() === clean);
+  if (!user) {
+    throw new Error(`No user found with username "${clean}".`);
+  }
+  return demoAddMemberToGroup(groupId, user.UserID);
 }
 
 function demoAddExpense(input: AddExpenseRequest): Expense {

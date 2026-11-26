@@ -22,6 +22,8 @@ import { LoginInputSchema, RegisterInputSchema, type User } from '../types/schem
 interface AuthScreenProps {
   /** Callback invoked once authentication succeeds. */
   onAuthenticated: (user: User) => void;
+  /** Optional GroupID from a `?join=<GroupID>` invite link. */
+  pendingJoinGroupId?: string | null;
 }
 
 /**
@@ -29,10 +31,10 @@ interface AuthScreenProps {
  * (no invite code required). Includes an expandable Apps Script Web App URL configuration
  * panel and a one-tap Local Demo Mode option for immediate offline testing.
  *
- * @param props - Component props containing `onAuthenticated`.
+ * @param props - Component props containing `onAuthenticated` and optional `pendingJoinGroupId`.
  * @returns Rendered authentication view.
  */
-export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
+export function AuthScreen({ onAuthenticated, pendingJoinGroupId }: AuthScreenProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
@@ -129,6 +131,11 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
 
         {/* Auth Card */}
         <div className="rounded-3xl bg-white p-6 shadow-2xl ring-1 ring-slate-900/5">
+          {pendingJoinGroupId && (
+            <div className="mb-4 rounded-2xl border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs font-semibold text-teal-900">
+              You&apos;ve been invited to join a group! Log in or create an account to join automatically.
+            </div>
+          )}
           {/* Mode Toggle */}
           <div className="grid grid-cols-2 rounded-2xl bg-slate-100 p-1 mb-6">
             <button

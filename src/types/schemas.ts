@@ -85,7 +85,7 @@ export const RegisterInputSchema = z.object({
     .string()
     .trim()
     .toLowerCase()
-    .regex(/^[a-z0-9._-]{3,32}$/, 'Username must be 3-32 chars (letters, numbers, ., _, -)'),
+    .regex(/^[a-z0-9._@-]{3,64}$/, 'Username must be 3-64 chars (letters, numbers, ., _, -, @)'),
   password: z.string().min(6, 'Password must be at least 6 characters').max(128),
 });
 export type RegisterInput = z.infer<typeof RegisterInputSchema>;

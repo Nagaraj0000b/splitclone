@@ -1,15 +1,18 @@
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   CheckCircle2,
   ExternalLink,
   Image as ImageIcon,
+  Link2,
   Loader2,
   Plus,
   Receipt,
   Scale,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import {
@@ -19,20 +22,14 @@ import {
   toMinorUnits,
   type SimplifiedDebt,
 } from '../lib/finance';
-import {
-  NON_GROUP_ID,
-  type Expense,
-  type Group,
-  type Settlement,
-  type User,
-} from '../types/schemas';
+import type { Expense, Group, Settlement, User } from '../types/schemas';
 
 interface GroupViewProps {
   /** Currently authenticated user. */
   currentUser: User;
-  /** Group ID being viewed (`non-group` for the default group). */
+  /** Group ID being viewed. */
   groupId: string;
-  /** Matching Group record, or undefined if viewing the default non-group view. */
+  /** Matching Group record. */
   group?: Group;
   /** All registered users for name lookup. */
   users: User[];
@@ -48,14 +45,16 @@ interface GroupViewProps {
   onDeleteExpense: (expenseId: string) => Promise<void>;
   /** Records a one-tap settlement between debtor and creditor. */
   onSettleUp: (debt: SimplifiedDebt) => Promise<void>;
+  /** Adds a friend to this group by their exact username. */
+  onAddMemberByUsername: (groupId: string, username: string) => Promise<void>;
 }
 
 /**
- * Group Detail View with two tabs:
- * - Tab 1 (Expenses): Reverse chronological list of bills with a detail modal
- *   showing exact per-user shares, Drive receipt link, and delete action.
- * - Tab 2 (Balances / Settle Up): Greedy debt-simplification repayment plan with
- *   one-tap "Settle Up" buttons, individual net balances, and settlement history.
+ * Group Detail View with:
+ * - One-tap **Invite Link** sharing (`?join=<GroupID>`) so only invited friends join.
+ * - **Add Friend** by exact `@username` without exposing unrelated users.
+ * - Tab 1 (Expenses): Reverse chronological bills + receipt viewer + delete.
+ * - Tab 2 (Balances / Settle Up): Greedy debt simplification with 1-tap Settle Up.
  *
  * @param props - Group data and action callbacks.
  * @returns Rendered group detail screen.
@@ -71,11 +70,18 @@ export function GroupView({
   onAddExpense,
   onDeleteExpense,
   onSettleUp,
+  onAddMemberByUsername,
 }: GroupViewProps) {
   const [activeTab, setActiveTab] = useState<'expenses' | 'balances'>('expenses');
   const [selectedExpense, setSelectedExpense] = useState<Expense | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [settlingKey, setSettlingKey] = useState<string | null>(null);
+
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [showAddMember, setShowAddMember] = useState(false);
+  const [memberUsername, setMemberUsername] = useState('');
+  const [addingMember, setAddingMember] = useState(false);
+  const [memberError, setMemberError] = useState<string | null>(null);
 
   const userMap = new Map(users.map((u) => [u.UserID, u]));
   const getUserName = (uid: string) => {
@@ -84,15 +90,8 @@ export function GroupView({
   };
   const getFullName = (uid: string) => userMap.get(uid)?.DisplayName ?? 'Unknown';
 
-  const groupName =
-    groupId === NON_GROUP_ID
-      ? 'All Friends / Non-Group Expenses'
-      : group?.GroupName ?? 'Group';
-
-  const memberIds =
-    groupId === NON_GROUP_ID
-      ? users.map((u) => u.UserID)
-      : group?.MemberUserIDs ?? [];
+  const groupName = group?.GroupName ?? 'Group';
+  const memberIds = group?.MemberUserIDs ?? [];
 
   const groupExpenses = expenses
     .filter((e) => !e.IsDeleted && e.GroupID === groupId)
@@ -104,6 +103,55 @@ export function GroupView({
 
   const netBalances = calculateNetBalancesMinor(expenses, settlements, memberIds, groupId);
   const simplifiedDebts = simplifyDebts(netBalances);
+
+  /**
+   * Builds and shares/copies the direct invite link for this group (`?join=<GroupID>`).
+   */
+  const handleShareInvite = async () => {
+    const inviteUrl = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(groupId)}`;
+
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `Join "${groupName}" on SplitClone`,
+          text: `Tap this link to join our "${groupName}" group on SplitClone:`,
+          url: inviteUrl,
+        });
+        return;
+      } catch {
+        // User cancelled native share sheet — fall back to clipboard copy below.
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+      setCopiedInvite(true);
+      setTimeout(() => setCopiedInvite(false), 2500);
+    } catch {
+      window.prompt('Copy this group invite link:', inviteUrl);
+    }
+  };
+
+  /**
+   * Submits the add-by-username form for this group.
+   */
+  const handleAddMemberSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setMemberError(null);
+    const clean = memberUsername.trim().replace(/^@/, '');
+    if (!clean) return;
+
+    setAddingMember(true);
+    try {
+      await onAddMemberByUsername(groupId, clean);
+      setMemberUsername('');
+      setShowAddMember(false);
+    } catch (err) {
+      setMemberError(err instanceof Error ? err.message : 'Could not add member.');
+    } finally {
+      setAddingMember(false);
+    }
+  };
 
   /**
    * Computes the logged-in user's personal impact (lent or borrowed) for a single bill.
@@ -174,6 +222,69 @@ export function GroupView({
           </div>
         </div>
 
+        {/* Invite Link & Add Friend Actions */}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={handleShareInvite}
+            className="flex items-center justify-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 py-2 text-xs font-bold text-teal-800 transition hover:bg-teal-100 active:scale-[0.98]"
+          >
+            {copiedInvite ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                Invite Link Copied!
+              </>
+            ) : (
+              <>
+                <Link2 className="h-3.5 w-3.5" />
+                Copy Invite Link
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowAddMember((prev) => !prev);
+              setMemberError(null);
+            }}
+            className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-100 active:scale-[0.98]"
+          >
+            <UserPlus className="h-3.5 w-3.5" />
+            Add Friend
+          </button>
+        </div>
+
+        {/* Inline Add Friend by Username Drawer */}
+        {showAddMember && (
+          <form
+            onSubmit={handleAddMemberSubmit}
+            className="rounded-2xl bg-slate-50 p-3 border border-slate-200 space-y-2"
+          >
+            <div className="flex gap-2">
+              <input
+                type="text"
+                required
+                autoCapitalize="none"
+                autoCorrect="off"
+                placeholder="Friend's exact @username"
+                value={memberUsername}
+                onChange={(e) => setMemberUsername(e.target.value)}
+                className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-teal-600"
+              />
+              <button
+                type="submit"
+                disabled={addingMember}
+                className="inline-flex items-center gap-1 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-60"
+              >
+                {addingMember ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Add'}
+              </button>
+            </div>
+            {memberError && (
+              <p className="text-[11px] font-medium text-rose-600">{memberError}</p>
+            )}
+          </form>
+        )}
+
         {/* Segmented Tabs */}
         <div className="grid grid-cols-2 rounded-2xl bg-slate-100 p-1">
           <button
@@ -211,7 +322,7 @@ export function GroupView({
               <Receipt className="mx-auto h-8 w-8 text-slate-300" />
               <p className="text-sm font-semibold text-slate-700">No expenses yet</p>
               <p className="text-xs text-slate-500">
-                Tap &ldquo;Add Bill&rdquo; to split your first expense in this group.
+                Share the invite link so friends can join, then tap &ldquo;Add Bill&rdquo;.
               </p>
             </div>
           ) : (
@@ -424,7 +535,10 @@ export function GroupView({
 
             <div className="rounded-2xl bg-slate-50 p-3.5 flex items-center justify-between">
               <span className="text-xs font-medium text-slate-600">
-                Paid by <strong className="text-slate-900">{getFullName(selectedExpense.PaidByUserID)}</strong>
+                Paid by{' '}
+                <strong className="text-slate-900">
+                  {getFullName(selectedExpense.PaidByUserID)}
+                </strong>
               </span>
               <span className="text-lg font-bold text-slate-900">
                 {formatMinorCurrency(toMinorUnits(selectedExpense.TotalAmount))}
